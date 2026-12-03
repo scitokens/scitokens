@@ -23,12 +23,13 @@ except ImportError:
 
 import json
 
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_public_key
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 import cryptography.hazmat.backends as backends
 import cryptography.hazmat.primitives.asymmetric.ec as ec
 import cryptography.hazmat.primitives.asymmetric.rsa as rsa
 from scitokens.utils.errors import SciTokensException, MissingKeyException, NonHTTPSIssuer, UnableToCreateCache, UnsupportedKeyException
 from scitokens.utils import long_from_bytes
+from scitokens.utils import algorithms
 import scitokens.utils.config as config
 from cryptography.hazmat.primitives import serialization
 from urllib.error import URLError
@@ -177,6 +178,18 @@ class KeyCache(object):
         except URLError as ex:
             logger.error("Unable to get key from issuer.\n{0}".format(str(ex)))
             raise ex
+        except UnsupportedKeyException as ex:
+            # The issuer's key exists but cannot be used here (malformed, or an
+            # algorithm this environment does not support).  Surface that as-is
+            # rather than as a missing key, but still negative-cache the issuer
+            # so it is not fetched again on every call.
+            logger.error("Issuer key is not usable: {0}".format(str(ex)))
+            if not force_refresh:
+                try:
+                    self._add_negative_cache_entry(issuer, key_id, cache_retry_interval)
+                except Exception as neg_ex:
+                    logger.error(neg_ex)
+            raise
         except Exception as ex:
             logger.error("No key was found in keycache and unable to get key: {0}".format(str(ex)))
             # Create negative cache
@@ -253,7 +266,7 @@ class KeyCache(object):
                     keydata = self._parse_key_data(row['issuer'], row['key_id'], row['keydata'])
                     # Upgrade proof
                     if keydata:
-                        return load_pem_public_key(keydata.encode(), backend=backends.default_backend())
+                        return algorithms.load_public_key_pem(keydata)
 
             # If it's not time to update the key, but the key is still valid
             elif row and self._check_validity(row):
@@ -263,7 +276,7 @@ class KeyCache(object):
 
                 keydata = self._parse_key_data(row['issuer'], row['key_id'], row['keydata'])
                 if keydata:
-                    return load_pem_public_key(keydata.encode(), backend=backends.default_backend())
+                    return algorithms.load_public_key_pem(keydata)
                 
                 # If local key not valid, update the keycache
                 public_key = self._download_and_add_key(issuer, key_id, insecure, force_refresh, cache_retry_interval)
@@ -370,6 +383,9 @@ class KeyCache(object):
         if raw_key == None:
             raise MissingKeyException("Unable to find key at issuer {}".format(jwks_uri))
 
+        # Reject e.g. an ML-DSA 'alg' on an RSA or EC key
+        algorithms.check_jwk_alg_consistency(raw_key)
+
         if raw_key['kty'] == "RSA":
             public_key_numbers = rsa.RSAPublicNumbers(
                 long_from_bytes(raw_key['e']),
@@ -383,8 +399,11 @@ class KeyCache(object):
                    ec.SECP256R1()
                )
             public_key = public_key_numbers.public_key(backends.default_backend())
+        elif raw_key['kty'] == 'AKP':
+            # ML-DSA (RFC 9964); parsed strictly
+            public_key = algorithms.public_key_from_akp_jwk(raw_key)
         else:
-            raise UnsupportedKeyException("SciToken signed with an unsupported key type")
+            raise UnsupportedKeyException("SciToken signed with an unsupported key type: {0}".format(raw_key['kty']))
 
         return public_key, cache_timer
 
