@@ -69,6 +69,11 @@ setuptools.setup(
         'requests',
     ],
     extras_require={
+        # ML-DSA (post-quantum, RFC 9964) signatures need cryptography 48+
+        # built against OpenSSL 3.5 or later (the PyPI wheels are).
+        "mldsa": [
+            "cryptography>=48",
+        ],
         "docs": [
             "Sphinx",
             "sphinx-automodapi",
