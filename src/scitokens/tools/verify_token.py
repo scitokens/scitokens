@@ -4,6 +4,7 @@ Verify a SciToken from command-line inputs.
 
 import argparse
 import scitokens
+from scitokens.utils import algorithms
 from scitokens.utils.errors import InvalidTokenFormat
 from scitokens.utils.errors import MissingIssuerException
 from scitokens.utils.errors import MissingKeyException
@@ -41,8 +42,9 @@ def main():
 
     except MissingKeyException:
         print("No private key is present.")
-    except UnsupportedKeyException:
-        print("The provided algorithm in the token is not the one supported by SciToken library (RS256, ES256).")
+    except UnsupportedKeyException as uke:
+        print("The provided algorithm in the token is not the one supported by SciToken library ({0}): {1}".format(
+            ", ".join(algorithms.supported_algorithms()), str(uke)))
     except MissingIssuerException:
         print("Issuer not specific in claims or as argument.")
     except NonHTTPSIssuer:
