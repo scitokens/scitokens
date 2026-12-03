@@ -680,3 +680,54 @@ def test_pyjwkset_keeps_rsa_with_malformed_akp():
     bad_akp = {"kty": "AKP", "alg": "ML-DSA-44", "kid": "p", "pub": "AA"}
     jwks = jwt.PyJWKSet([rsa_jwk, bad_akp])
     assert [k.key_id for k in jwks.keys] == ["r"]
+
+
+# --- RFC 9964 known-answer tests ---------------------------------------------
+
+with open(TESTS_DIR / "rfc9964_jose_examples.json") as _examples:
+    RFC9964_EXAMPLES = json.load(_examples)["examples"]
+
+
+def test_rfc9964_examples_cover_all_parameter_sets():
+    assert sorted(e["alg"] for e in RFC9964_EXAMPLES) == sorted(MLDSA_ALGS)
+
+
+@pytest.mark.parametrize("example", RFC9964_EXAMPLES, ids=[e["alg"] for e in RFC9964_EXAMPLES])
+def test_rfc9964_public_jwk_parses(example):
+    """Runs everywhere: the published key passes the strict structural checks."""
+    public_jwk = {k: v for k, v in example["jwk"].items() if k != "priv"}
+    if algorithms.mldsa_supported():
+        key = algorithms.public_key_from_akp_jwk(public_jwk)
+        assert algorithms.algorithm_for_public_key(key) == example["alg"]
+    else:
+        with pytest.raises(UnsupportedKeyException) as excinfo:
+            algorithms.public_key_from_akp_jwk(public_jwk)
+        assert "is not available" in str(excinfo.value)
+    # The full JWK carries 'priv', which an issuer must never publish
+    with pytest.raises(UnsupportedKeyException):
+        algorithms.public_key_from_akp_jwk(example["jwk"])
+
+
+@pytest.mark.mldsa
+@pytest.mark.parametrize("example", RFC9964_EXAMPLES, ids=[e["alg"] for e in RFC9964_EXAMPLES])
+def test_rfc9964_known_answer(example):
+    alg = example["alg"]
+    impl = algorithms.MLDSAAlgorithm(alg)
+
+    # The seed reproduces the published key pair
+    private_key = impl.from_jwk(example["jwk"])
+    assert private_key.private_bytes_raw() == bytes.fromhex(example["seed"])
+    assert b64url(private_key.public_key().public_bytes_raw()) == example["jwk"]["pub"]
+
+    # The published JWS verifies through PyJWT with the issuer-style key
+    public_key = algorithms.public_key_from_akp_jwk({k: v for k, v in example["jwk"].items() if k != "priv"})
+    algorithms.ensure_mldsa_registered()
+    decoded = jwt.api_jws.decode_complete(example["jws"], public_key, algorithms=[alg])
+    assert decoded["header"]["alg"] == alg
+    assert decoded["payload"].startswith(b"It\xe2\x80\x99s a dangerous business")
+
+    # ... and fails once tampered with
+    header, payload, sig = example["jws"].split(".")
+    tampered = ".".join([header, b64url(b"x" + b64url_decode(payload)), sig])
+    with pytest.raises(jwt.exceptions.InvalidSignatureError):
+        jwt.api_jws.decode_complete(tampered, public_key, algorithms=[alg])
