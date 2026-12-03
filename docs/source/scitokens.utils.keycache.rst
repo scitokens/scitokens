@@ -9,3 +9,4 @@
     :skip: URLError
     :skip: UnableToCreateCache
     :skip: UnsupportedKeyException
+    :skip: closing
