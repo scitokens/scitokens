@@ -283,8 +283,12 @@ def public_key_from_akp_jwk(jwk):
 
 def load_public_key_pem(data):
     """
-    Load a PEM public key, turning ML-DSA and parse failures into
-    :class:`UnsupportedKeyException`.
+    Load a PEM (SubjectPublicKeyInfo) public key.
+
+    A key this environment cannot handle (for example an ML-DSA key where
+    ML-DSA is unsupported) raises :class:`UnsupportedKeyException` rather
+    than cryptography's ``UnsupportedAlgorithm`` or ``ValueError``.  Any
+    other parse failure (malformed PEM) raises ``ValueError`` as before.
     """
     if isinstance(data, str):
         data = data.encode()
@@ -293,11 +297,11 @@ def load_public_key_pem(data):
     except UnsupportedAlgorithm as ex:
         raise UnsupportedKeyException(
             "Unable to load public key: {0}. {1}".format(ex, mldsa_unsupported_message())) from None
-    except ValueError as ex:
-        if not mldsa_supported() and _looks_like_unsupported_spki(data):
+    except ValueError:
+        if not mldsa_supported() and _looks_like_mldsa(data):
             raise UnsupportedKeyException(
                 "Unable to load public key. {0}".format(mldsa_unsupported_message())) from None
-        raise UnsupportedKeyException("Unable to load public key: {0}".format(ex)) from None
+        raise
 
 
 # DER encodings of the ML-DSA algorithm OIDs (2.16.840.1.101.3.4.3.17-19),
@@ -318,7 +322,7 @@ def _pem_body(data):
         return b""
 
 
-def _looks_like_unsupported_spki(data):
+def _looks_like_mldsa(data):
     der = _pem_body(data)
     return any(oid in der for oid in _MLDSA_OID_DER)
 
@@ -333,15 +337,14 @@ def mldsa_private_key_hint(data):
     """
     if isinstance(data, str):
         data = data.encode()
-    der = _pem_body(data)
-    if not any(oid in der for oid in _MLDSA_OID_DER):
+    if not _looks_like_mldsa(data):
         return ""
     if not mldsa_supported():
         return " " + mldsa_unsupported_message()
     return (" This looks like an ML-DSA private key that is not in seed-only form "
             "(OpenSSL writes seed plus expanded key by default). Re-export it seed-only, "
-            "for example: openssl pkey -in key.pem -out seed.pem "
-            "-provparam ml-dsa.output_formats=seed-only")
+            "for example: openssl pkey -in key.pem "
+            "-provparam ml-dsa.output_formats=seed-only -out seed.pem")
 
 
 class MLDSAAlgorithm(Algorithm):

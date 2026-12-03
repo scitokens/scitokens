@@ -17,12 +17,10 @@ import logging
 LOGGER = logging.getLogger("scitokens")
 import uuid
 
-import cryptography.hazmat.backends as backends
 from .utils import keycache as KeyCache
 from .utils import config
+from .utils import algorithms
 from .utils.errors import MissingIssuerException, InvalidTokenFormat, MissingKeyException, UnsupportedKeyException
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
-from cryptography.hazmat.primitives.asymmetric import rsa, ec
 
 class SciToken(object):
     """
@@ -33,8 +31,11 @@ class SciToken(object):
         """
         Construct a SciToken object.
 
-        :param key: Private key to sign the SciToken with.  It should be the PEM contents.
-        :param algorithm: Private key algorithm to sign the SciToken with. Default: RS256
+        :param key: Private key to sign the SciToken with, as a ``cryptography``
+                    private key object (RSA, EC P-256, or ML-DSA).
+        :param algorithm: Private key algorithm to sign the SciToken with.  One of
+                          RS256, ES256, ML-DSA-44, ML-DSA-65 or ML-DSA-87.  Default: derived
+                          from the key, otherwise RS256
         :param str key_id: A string representing the Key ID that is used at the issuer
         """
 
@@ -64,8 +65,10 @@ class SciToken(object):
             # If key is not specified, and neither is algorithm
             self._key_alg = algorithm if algorithm is not None else config.get('default_alg')
 
-        if self._key_alg not in ["RS256", "ES256"]:
-            raise UnsupportedKeyException()
+        if self._key_alg not in algorithms.supported_algorithms():
+            if self._key_alg in algorithms.MLDSA_PARAMS:
+                raise UnsupportedKeyException(algorithms.mldsa_unsupported_message(self._key_alg))
+            raise UnsupportedKeyException("Unsupported signing algorithm: {0}".format(self._key_alg))
         self._key_id = key_id
         self._claims = {}
         self._verified_claims = {}
@@ -80,14 +83,11 @@ class SciToken(object):
         returns: Key algorithm if known, otherwise None
         """
 
-        if isinstance(key, rsa.RSAPrivateKey):
-            return "RS256"
-        elif isinstance(key, ec.EllipticCurvePrivateKey):
-            if key.curve.name == "secp256r1":
-                return "ES256"
-
-        # If it gets here, we don't know what type of key
-        return None
+        try:
+            return algorithms.algorithm_for_private_key(key)
+        except UnsupportedKeyException:
+            # We don't know what type of key this is
+            return None
 
 
     def claims(self):
@@ -154,6 +154,7 @@ class SciToken(object):
             payload['jti'] = str(uuid.uuid4())
             self._claims['jti'] = payload['jti']
 
+        algorithms.ensure_mldsa_registered()
         if self._key_id != None:
             encoded = jwt.encode(payload, self._key, algorithm = self._key_alg, headers={'kid': self._key_id})
         else:
@@ -273,8 +274,9 @@ class SciToken(object):
 
         serialized_jwt = info[0] + "." + info[1] + "." + info[2]
 
+        algorithms.ensure_mldsa_registered()
         unverified_headers = jwt.get_unverified_header(serialized_jwt)
-        unverified_payload = jwt.decode(serialized_jwt, algorithms=['RS256', 'ES256'],
+        unverified_payload = jwt.decode(serialized_jwt, algorithms=algorithms.supported_algorithms(),
                                         audience=audience,
                                         options={"verify_signature": False,
                                                  "verify_aud": False})
@@ -289,9 +291,17 @@ class SciToken(object):
                                 key_id=unverified_headers['kid'] if 'kid' in unverified_headers else None,
                                 insecure=insecure)
         else:
-            issuer_public_key = load_pem_public_key(public_key, backend=backends.default_backend())
-        
-        claims = jwt.decode(serialized_token, issuer_public_key, algorithms=['RS256', 'ES256'],
+            issuer_public_key = algorithms.load_public_key_pem(public_key)
+
+        # Each key verifies exactly one algorithm, chosen by the key type, so a
+        # token can never be checked with an algorithm the key was not meant for.
+        if issuer_public_key is None:
+            # No key (e.g. a negative cache entry).  Let PyJWT fail exactly as
+            # it always has; no algorithm can verify without a key.
+            key_algorithms = algorithms.supported_algorithms()
+        else:
+            key_algorithms = [algorithms.algorithm_for_public_key(issuer_public_key)]
+        claims = jwt.decode(serialized_token, issuer_public_key, algorithms=key_algorithms,
                             options={"verify_aud": False})
 
         to_return = SciToken()
