@@ -114,12 +114,9 @@ def cache_dir(tmp_path, monkeypatch):
 
 
 def disable_mldsa(monkeypatch):
-    """
-    Make scitokens behave as if cryptography had no ML-DSA support.
-
-    The registration flag is restored afterwards too, since registration
-    attempted while "unsupported" would otherwise stick for the process.
-    """
+    """Make scitokens behave as if cryptography had no ML-DSA support."""
+    # Also restore the registration flag afterwards: registration attempted
+    # while "unsupported" would otherwise stick for the whole process.
     monkeypatch.setattr(algorithms, "_MLDSA_SUPPORTED", False)
     monkeypatch.setattr(algorithms, "_MLDSA_MODULE", None)
     monkeypatch.setattr(algorithms, "_REGISTERED", algorithms._REGISTERED)

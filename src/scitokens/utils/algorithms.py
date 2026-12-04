@@ -58,12 +58,7 @@ _REGISTERED = False
 
 
 def mldsa_unsupported_message(alg="ML-DSA"):
-    """
-    Return the error message for an ML-DSA algorithm that is unavailable.
-
-    Used whenever an ML-DSA algorithm is requested but the installed
-    ``cryptography`` cannot provide it.
-    """
+    """Return the error message for an ML-DSA algorithm cryptography cannot provide."""
     return ("{0} is not available: it requires the Python 'cryptography' package "
             "version 48 or later built against OpenSSL 3.5 or later "
             "(pip install 'scitokens[mldsa]')".format(alg))
