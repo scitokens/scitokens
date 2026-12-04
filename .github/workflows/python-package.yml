@@ -22,7 +22,8 @@ jobs:
           - 3.12
           - 3.13
           - 3.14
-    runs-on: ${{ matrix.os }}-latest
+    # Python 3.9 builds are not published for ubuntu-latest (26.04); use 24.04 for it.
+    runs-on: ${{ (matrix.os == 'Ubuntu' && matrix.python-version == '3.9') && 'ubuntu-24.04' || format('{0}-latest', matrix.os) }}
     env:
       # Fail, rather than skip, the ML-DSA tests if the installed
       # cryptography wheel lacks ML-DSA support.
@@ -54,7 +55,8 @@ jobs:
 
   minimum-build:
 
-    runs-on: ubuntu-latest
+    # Python 3.9 builds are not published for ubuntu-latest (26.04); use 24.04 for it.
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     env:
       # Fail, rather than skip, the ML-DSA tests if the installed
       # cryptography wheel lacks ML-DSA support.
