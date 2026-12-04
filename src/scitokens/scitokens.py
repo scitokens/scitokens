@@ -21,6 +21,7 @@ from .utils import keycache as KeyCache
 from .utils import config
 from .utils import algorithms
 from .utils.errors import MissingIssuerException, InvalidTokenFormat, MissingKeyException, UnsupportedKeyException
+from .utils.errors import AlgorithmUnavailableException
 
 class SciToken(object):
     """
@@ -67,7 +68,7 @@ class SciToken(object):
 
         if self._key_alg not in algorithms.supported_algorithms():
             if self._key_alg in algorithms.MLDSA_PARAMS:
-                raise UnsupportedKeyException(algorithms.mldsa_unsupported_message(self._key_alg))
+                raise AlgorithmUnavailableException(algorithms.mldsa_unsupported_message(self._key_alg))
             raise UnsupportedKeyException("Unsupported signing algorithm: {0}".format(self._key_alg))
         self._key_id = key_id
         self._claims = {}

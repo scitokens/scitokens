@@ -93,8 +93,11 @@ OpenSSL 3.5 or later.  The wheels on PyPI meet this; install them with the
 
 Older ``cryptography`` releases, including the distribution packages on
 Enterprise Linux 8 and 9, do not support ML-DSA.  There, ML-DSA tokens and
-keys are rejected with an `UnsupportedKeyException` that says so, and RS256
-and ES256 work as before.  To check at runtime:
+keys are rejected with an `AlgorithmUnavailableException` (a subclass of
+`UnsupportedKeyException`) that says so, and RS256 and ES256 work as before.
+Because that is a property of the local environment rather than of the
+issuer's key, it is not recorded in the shared key cache, so a process with
+ML-DSA support using the same cache still verifies those tokens.  To check at runtime:
 
 .. code-block:: python
 
@@ -107,19 +110,25 @@ Signing a token with ML-DSA:
 
     import scitokens
     from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA44PrivateKey
+    from scitokens.utils.algorithms import akp_jwk_thumbprint
 
     private_key = MLDSA44PrivateKey.generate()
-    token = scitokens.SciToken(key=private_key, key_id="3f9a")
+    kid = akp_jwk_thumbprint("ML-DSA-44", private_key.public_key().public_bytes_raw())
+    token = scitokens.SciToken(key=private_key, key_id=kid)
     token["scope"] = "storage.read:/"
     serialized = token.serialize(issuer="https://issuer.example.org")
 
 Issuers publish ML-DSA public keys in their JWKS as RFC 9964 ``AKP`` keys.
 The ``alg`` member is required and must match the key; ``pub`` is the raw
 public key in base64url.  A published key that contains ``priv`` is rejected.
+``scitokens-admin-create-key`` uses the key's RFC 7638 JWK Thumbprint
+(RFC 9964 section 6) as the ``kid`` of a new ML-DSA key; RSA and EC keys keep
+their short four-character ``kid``.
 
 .. code-block:: json
 
-    {"kty": "AKP", "alg": "ML-DSA-44", "use": "sig", "kid": "3f9a", "pub": "<1750 base64url characters>"}
+    {"kty": "AKP", "alg": "ML-DSA-44", "use": "sig",
+     "kid": "T4xl70S7MT6Zeq6r9V9fPJGVn76wfnXJ21-gyo0Gu6o", "pub": "<1750 base64url characters>"}
 
 ML-DSA tokens are much larger than ES256 tokens.  For a typical SciToken:
 

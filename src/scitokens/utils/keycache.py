@@ -28,6 +28,7 @@ import cryptography.hazmat.backends as backends
 import cryptography.hazmat.primitives.asymmetric.ec as ec
 import cryptography.hazmat.primitives.asymmetric.rsa as rsa
 from scitokens.utils.errors import SciTokensException, MissingKeyException, NonHTTPSIssuer, UnableToCreateCache, UnsupportedKeyException
+from scitokens.utils.errors import AlgorithmUnavailableException
 from scitokens.utils import long_from_bytes
 from scitokens.utils import algorithms
 import scitokens.utils.config as config
@@ -181,10 +182,12 @@ class KeyCache(object):
         except UnsupportedKeyException as ex:
             # The issuer's key exists but cannot be used here (malformed, or an
             # algorithm this environment does not support).  Surface that as-is
-            # rather than as a missing key, but still negative-cache the issuer
-            # so it is not fetched again on every call.
+            # rather than as a missing key.  A malformed key is negative-cached
+            # so it is not fetched again on every call.  A key this process
+            # merely lacks support for is not: the cache is shared, and a
+            # process with ML-DSA support must still fetch and use the key.
             logger.error("Issuer key is not usable: {0}".format(str(ex)))
-            if not force_refresh:
+            if not force_refresh and not isinstance(ex, AlgorithmUnavailableException):
                 try:
                     self._add_negative_cache_entry(issuer, key_id, cache_retry_interval)
                 except Exception as neg_ex:

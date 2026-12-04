@@ -113,11 +113,14 @@ def _create_private_key(alg):
 
 
 def _make_kid(public_key, alg):
-    """Return the kid: first 4 hex chars of SHA-256 of the RSA n, EC x, or raw ML-DSA public key."""
-    digest = hashes.Hash(hashes.SHA256(), backend=default_backend())
+    """Return the kid: the RFC 7638 thumbprint for ML-DSA, else 4 hex chars of SHA-256 of RSA n or EC x."""
+    # ML-DSA keys use the full thumbprint (RFC 9964 section 6): a 16-bit kid
+    # can collide between two keys of one issuer.  RSA and EC keep the short
+    # form so existing kids do not change.
     if alg in algorithms.MLDSA_PARAMS:
-        digest.update(public_key.public_bytes_raw())
-    elif alg == "ES256":
+        return algorithms.akp_jwk_thumbprint(alg, public_key.public_bytes_raw())
+    digest = hashes.Hash(hashes.SHA256(), backend=default_backend())
+    if alg == "ES256":
         digest.update(bytes_from_long(public_key.public_numbers().x))
     else:
         digest.update(bytes_from_long(public_key.public_numbers().n))

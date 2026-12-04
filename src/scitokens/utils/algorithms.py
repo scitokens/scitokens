@@ -14,6 +14,7 @@
 
 import base64
 import binascii
+import hashlib
 import hmac
 import json
 import logging
@@ -29,7 +30,7 @@ from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
-from scitokens.utils.errors import UnsupportedKeyException
+from scitokens.utils.errors import AlgorithmUnavailableException, UnsupportedKeyException
 
 LOGGER = logging.getLogger("scitokens")
 
@@ -196,6 +197,8 @@ def _parse_akp_jwk(jwk, expected_alg=None, allow_private=False):
     alg = jwk.get("alg")
     if alg is None:
         raise ValueError("AKP JWK is missing the required 'alg' parameter")
+    if not isinstance(alg, str):
+        raise ValueError("AKP JWK 'alg' must be a string")
     if alg not in MLDSA_PARAMS:
         raise ValueError("AKP JWK 'alg' {0!r} is not a supported ML-DSA algorithm "
                          "({1})".format(alg, ", ".join(MLDSA_PARAMS)))
@@ -217,6 +220,15 @@ def _parse_akp_jwk(jwk, expected_alg=None, allow_private=False):
     return alg, pub, seed
 
 
+def akp_jwk_thumbprint(alg, pub):
+    """Return the RFC 7638 JWK Thumbprint (SHA-256, base64url) of an AKP public key."""
+    # RFC 9964 section 6: the required members are "alg", "kty" and "pub",
+    # serialized in that (lexicographic) order with no whitespace.
+    members = json.dumps({"alg": alg, "kty": "AKP", "pub": _b64url_encode(pub)},
+                         sort_keys=True, separators=(",", ":"))
+    return _b64url_encode(hashlib.sha256(members.encode("utf-8")).digest())
+
+
 def check_jwk_alg_consistency(jwk):
     """Reject JWKs whose ``alg`` names an ML-DSA algorithm for a non-AKP key type."""
     # AKP keys with a non-ML-DSA ``alg`` are rejected by
@@ -225,32 +237,35 @@ def check_jwk_alg_consistency(jwk):
     # :raises UnsupportedKeyException: on a mismatch.
     kty = jwk.get("kty")
     alg = jwk.get("alg")
-    if kty != "AKP" and alg in MLDSA_PARAMS:
+    if kty != "AKP" and isinstance(alg, str) and alg in MLDSA_PARAMS:
         raise UnsupportedKeyException(
             "JWK with 'kty' {0!r} cannot be used with ML-DSA algorithm {1!r}".format(kty, alg))
 
 
 def public_key_from_akp_jwk(jwk):
     """Build an ML-DSA public key from an RFC 9964 AKP JWK, strictly."""
-    # :raises UnsupportedKeyException: if the JWK is malformed, contains a
-    # private key, or ML-DSA is not supported here.
+    # :raises UnsupportedKeyException: if the JWK is malformed or contains a
+    # private key; :class:`AlgorithmUnavailableException` (a subclass) if
+    # ML-DSA is not supported here.
     try:
         alg, pub, _ = _parse_akp_jwk(jwk)
     except ValueError as ex:
         raise UnsupportedKeyException(str(ex)) from None
     classes = _mldsa_classes(alg)
     if classes is None:
-        raise UnsupportedKeyException(mldsa_unsupported_message(alg))
+        raise AlgorithmUnavailableException(mldsa_unsupported_message(alg))
     try:
         return classes[1].from_public_bytes(pub)
-    except (ValueError, UnsupportedAlgorithm) as ex:
+    except UnsupportedAlgorithm as ex:
+        raise AlgorithmUnavailableException("Unable to load {0} public key: {1}".format(alg, ex)) from None
+    except ValueError as ex:
         raise UnsupportedKeyException("Unable to load {0} public key: {1}".format(alg, ex)) from None
 
 
 def load_public_key_pem(data):
     """Load a PEM (SubjectPublicKeyInfo) public key."""
     # A key this environment cannot handle (for example an ML-DSA key where
-    # ML-DSA is unsupported) raises :class:`UnsupportedKeyException` rather
+    # ML-DSA is unsupported) raises :class:`AlgorithmUnavailableException` rather
     # than cryptography's ``UnsupportedAlgorithm`` or ``ValueError``.  Any
     # other parse failure (malformed PEM) raises ``ValueError`` as before.
     if isinstance(data, str):
@@ -258,11 +273,11 @@ def load_public_key_pem(data):
     try:
         return serialization.load_pem_public_key(data, backend=default_backend())
     except UnsupportedAlgorithm as ex:
-        raise UnsupportedKeyException(
+        raise AlgorithmUnavailableException(
             "Unable to load public key: {0}. {1}".format(ex, mldsa_unsupported_message())) from None
     except ValueError:
         if not mldsa_supported() and _looks_like_mldsa(data):
-            raise UnsupportedKeyException(
+            raise AlgorithmUnavailableException(
                 "Unable to load public key. {0}".format(mldsa_unsupported_message())) from None
         raise
 
@@ -320,7 +335,7 @@ class MLDSAAlgorithm(Algorithm):
             raise ValueError("Unknown ML-DSA algorithm {0}".format(name))
         classes = _mldsa_classes(name)
         if classes is None:
-            raise UnsupportedKeyException(mldsa_unsupported_message(name))
+            raise AlgorithmUnavailableException(mldsa_unsupported_message(name))
         self.name = name
         self.pub_len, self.sig_len = MLDSA_PARAMS[name][0], MLDSA_PARAMS[name][1]
         self._priv_cls, self._pub_cls = classes

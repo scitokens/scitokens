@@ -30,7 +30,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 import scitokens
 import scitokens.utils.keycache as keycache_mod
 from scitokens.utils import algorithms
-from scitokens.utils.errors import MissingKeyException, UnsupportedKeyException
+from scitokens.utils.errors import AlgorithmUnavailableException, MissingKeyException, UnsupportedKeyException
 from scitokens.utils.keycache import KeyCache
 
 from create_webserver import start_server
@@ -213,6 +213,10 @@ MALFORMED_AKP = [
      "missing the required 'alg'"),
     ("non-ML-DSA alg", lambda: dict(fake_akp_jwk("ML-DSA-44", "x"), alg="ES256"), "not a supported ML-DSA"),
     ("unknown alg", lambda: dict(fake_akp_jwk("ML-DSA-44", "x"), alg="ML-DSA-99"), "not a supported ML-DSA"),
+    ("alg is a list", lambda: dict(fake_akp_jwk("ML-DSA-44", "x"), alg=["ML-DSA-44"]),
+     "'alg' must be a string"),
+    ("alg is an object", lambda: dict(fake_akp_jwk("ML-DSA-44", "x"), alg={"ML-DSA-44": 1}),
+     "'alg' must be a string"),
     ("priv present", lambda: dict(fake_akp_jwk("ML-DSA-44", "x"), priv=b64url(os.urandom(32))), "private key"),
     ("pub missing", lambda: {k: v for k, v in fake_akp_jwk("ML-DSA-44", "x").items() if k != "pub"},
      "missing the required 'pub'"),
@@ -447,6 +451,12 @@ def test_classic_kty_with_mldsa_alg_in_jwks(kty, cache_dir):
         scitokens.SciToken.deserialize(issuer.token(key, "badkid"), insecure=True)
 
 
+@pytest.mark.parametrize("alg", [["ML-DSA-44"], {"ML-DSA-44": 1}, 44])
+def test_alg_consistency_ignores_non_string_alg(alg):
+    """A non-string ``alg`` on a classic key is not an ML-DSA name, so the check passes it."""
+    algorithms.check_jwk_alg_consistency({"kty": "RSA", "alg": alg})
+
+
 def test_mixed_jwks_without_mldsa(cache_dir, mldsa_disabled):
     """Classic tokens verify, ML-DSA tokens fail clearly, when ML-DSA is unavailable."""
     issuer = Issuer(extra_keys=[fake_akp_jwk(alg, kid_for(alg)) for alg in MLDSA_ALGS])
@@ -511,15 +521,40 @@ def test_cached_mldsa_key_without_mldsa(cache_dir, monkeypatch):
     assert [(r[0], r[1]) for r in _cache_rows(cache)] == [(issuer, kid)]
 
 
-def test_negative_cache_for_unsupported_key(cache_dir, mldsa_disabled):
-    issuer = Issuer(extra_keys=[fake_akp_jwk("ML-DSA-44", "pqkid")])
+def test_negative_cache_for_malformed_key(cache_dir):
+    bad = dict(fake_akp_jwk("ML-DSA-44", "pqkid"), priv=b64url(os.urandom(32)))
+    issuer = Issuer(extra_keys=[bad])
     cache = KeyCache()
-    with pytest.raises(UnsupportedKeyException):
+    with pytest.raises(UnsupportedKeyException) as excinfo:
         cache.getkeyinfo(issuer.url, "pqkid", insecure=True)
+    assert not isinstance(excinfo.value, AlgorithmUnavailableException)
     rows = [r for r in _cache_rows(cache) if r[1] == "pqkid"]
     assert rows and rows[0][2] == ""
     # Within the retry interval the negative entry is honoured
     assert cache.getkeyinfo(issuer.url, "pqkid", insecure=True) is None
+
+
+def test_no_negative_cache_without_mldsa(cache_dir, mldsa_disabled):
+    """Lacking ML-DSA is local to this process, so the shared cache is left alone."""
+    issuer = Issuer(extra_keys=[fake_akp_jwk("ML-DSA-44", "pqkid")])
+    cache = KeyCache()
+    for _ in range(2):
+        with pytest.raises(AlgorithmUnavailableException):
+            cache.getkeyinfo(issuer.url, "pqkid", insecure=True)
+        assert not [r for r in _cache_rows(cache) if r[1] == "pqkid"]
+
+
+@pytest.mark.mldsa
+def test_capable_verifier_after_incapable_one(mldsa_issuer, mldsa_keys, monkeypatch):
+    """A process without ML-DSA must not stop one with ML-DSA from verifying."""
+    serialized = mldsa_issuer.token(mldsa_keys["ML-DSA-44"], kid_for("ML-DSA-44"))
+    saved = (algorithms._MLDSA_SUPPORTED, algorithms._MLDSA_MODULE, algorithms._REGISTERED)
+    disable_mldsa(monkeypatch)
+    with pytest.raises(AlgorithmUnavailableException):
+        scitokens.SciToken.deserialize(serialized, insecure=True)
+
+    algorithms._MLDSA_SUPPORTED, algorithms._MLDSA_MODULE, algorithms._REGISTERED = saved
+    assert scitokens.SciToken.deserialize(serialized, insecure=True)["test"] == "true"
 
 
 def test_missing_kid_still_missing_key(cache_dir):
@@ -530,8 +565,14 @@ def test_missing_kid_still_missing_key(cache_dir):
 
 # --- PyJWT registration ------------------------------------------------------
 
+def _global_jws():
+    """Return the PyJWT object whose registry ``jwt.register_algorithm`` (and ``jwt.decode``) use."""
+    # PyJWS in PyJWT 2.x; the PyJWT subclass instance in PyJWT 1.x.
+    return jwt.register_algorithm.__self__
+
+
 def _global_algorithms():
-    return jwt.api_jws._jws_global_obj._algorithms
+    return _global_jws()._algorithms
 
 
 @pytest.mark.mldsa
@@ -563,7 +604,7 @@ def test_registration_does_not_replace_existing(monkeypatch):
             raise NotImplementedError()
 
     dummy = Dummy()
-    jws = jwt.api_jws._jws_global_obj
+    jws = _global_jws()
     native = jwt.algorithms.get_default_algorithms()
     registry = dict(jws._algorithms)
     for name in MLDSA_ALGS:
@@ -589,7 +630,7 @@ def test_registration_does_not_replace_existing(monkeypatch):
 
 
 def test_no_registration_without_mldsa(mldsa_disabled, monkeypatch):
-    jws = jwt.api_jws._jws_global_obj
+    jws = _global_jws()
     native = jwt.algorithms.get_default_algorithms()
     registry = {k: v for k, v in jws._algorithms.items() if k not in MLDSA_ALGS or k in native}
     monkeypatch.setattr(jws, "_algorithms", registry)
@@ -705,6 +746,13 @@ def test_rfc9964_public_jwk_parses(example):
         algorithms.public_key_from_akp_jwk(example["jwk"])
 
 
+@pytest.mark.parametrize("example", RFC9964_EXAMPLES, ids=[e["alg"] for e in RFC9964_EXAMPLES])
+def test_rfc9964_thumbprint(example):
+    """Runs everywhere: the published kids are the RFC 7638 thumbprints."""
+    jwk = example["jwk"]
+    assert algorithms.akp_jwk_thumbprint(jwk["alg"], b64url_decode(jwk["pub"])) == jwk["kid"]
+
+
 @pytest.mark.mldsa
 @pytest.mark.parametrize("example", RFC9964_EXAMPLES, ids=[e["alg"] for e in RFC9964_EXAMPLES])
 def test_rfc9964_known_answer(example):
@@ -718,13 +766,17 @@ def test_rfc9964_known_answer(example):
 
     # The published JWS verifies through PyJWT with the issuer-style key
     public_key = algorithms.public_key_from_akp_jwk({k: v for k, v in example["jwk"].items() if k != "priv"})
-    algorithms.ensure_mldsa_registered()
-    decoded = jwt.api_jws.decode_complete(example["jws"], public_key, algorithms=[alg])
-    assert decoded["header"]["alg"] == alg
-    assert decoded["payload"].startswith(b"It\xe2\x80\x99s a dangerous business")
+    # A private PyJWS, since the payload is not a JWT claims set; its API is
+    # the same from PyJWT 1.6 on.
+    jws = jwt.PyJWS()
+    if alg not in jws.get_algorithms():
+        jws.register_algorithm(alg, impl)
+    assert jws.get_unverified_header(example["jws"])["alg"] == alg
+    payload = jws.decode(example["jws"], public_key, algorithms=[alg])
+    assert payload.startswith(b"It\xe2\x80\x99s a dangerous business")
 
     # ... and fails once tampered with
     header, payload, sig = example["jws"].split(".")
     tampered = ".".join([header, b64url(b"x" + b64url_decode(payload)), sig])
     with pytest.raises(jwt.exceptions.InvalidSignatureError):
-        jwt.api_jws.decode_complete(tampered, public_key, algorithms=[alg])
+        jws.decode(tampered, public_key, algorithms=[alg])

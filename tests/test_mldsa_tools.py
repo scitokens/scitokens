@@ -60,7 +60,8 @@ def test_create_jwks_public(alg):
     jwk = keys[0]
     assert set(jwk) == {"alg", "kty", "use", "kid", "pub"}
     assert jwk["kty"] == "AKP" and jwk["alg"] == alg and jwk["use"] == "sig"
-    assert len(jwk["kid"]) == 4
+    # New ML-DSA keys use the full RFC 7638 thumbprint as their kid
+    assert jwk["kid"] == algorithms.akp_jwk_thumbprint(alg, b64url_decode(jwk["pub"]))
     assert len(b64url_decode(jwk["pub"])) == PUB_LEN[alg]
     # A public JWK from the tool loads as an issuer key
     key = algorithms.public_key_from_akp_jwk(jwk)
