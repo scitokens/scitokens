@@ -50,3 +50,11 @@ class UnableToCreateCache(SciTokensException):
     """
     Unable to make the KeyCache
     """
+
+
+class AlgorithmUnavailableException(UnsupportedKeyException):
+    """Key uses an algorithm that the installed cryptography cannot provide here."""
+
+    # A property of this environment, not of the issuer's key: another
+    # process with a newer cryptography may handle the same key, so it is
+    # never written to the shared key cache as a negative entry.

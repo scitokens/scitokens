@@ -6,6 +6,10 @@ jobs:
   codacy-coverage-reporter:
     runs-on: ubuntu-latest
     name: codacy-coverage-reporter
+    env:
+      # Fail, rather than skip, the ML-DSA tests if the installed
+      # cryptography wheel lacks ML-DSA support.
+      SCITOKENS_REQUIRE_MLDSA: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python 3.9

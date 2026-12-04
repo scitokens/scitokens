@@ -59,6 +59,117 @@ To set a claim, one can use dictionary-like setter:
 The value of each claim should be a Python object that can be serialized
 to JSON.
 
+Signing Algorithms
+------------------
+
+The library signs and verifies tokens with these JSON Web Signature
+algorithms:
+
+============= ===================================================================
+Algorithm     Key type
+============= ===================================================================
+``RS256``     RSA (the default when no key is given)
+``ES256``     Elliptic curve P-256
+``ML-DSA-44`` ML-DSA (post-quantum, FIPS 204 / RFC 9964), smallest tokens
+``ML-DSA-65`` ML-DSA, higher security level
+``ML-DSA-87`` ML-DSA, highest security level
+============= ===================================================================
+
+The algorithm is derived from the private key passed to ``SciToken(key=...)``.
+When verifying, each issuer public key is used with exactly one algorithm,
+chosen by its key type, so a token cannot be checked with an algorithm the
+key was not meant for.
+
+ML-DSA (post-quantum) signatures
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+ML-DSA needs the ``cryptography`` package version 48 or later built against
+OpenSSL 3.5 or later.  The wheels on PyPI meet this; install them with the
+``mldsa`` extra:
+
+.. code-block:: shell
+
+    pip install 'scitokens[mldsa]'
+
+Older ``cryptography`` releases, including the distribution packages on
+Enterprise Linux 8 and 9, do not support ML-DSA.  There, ML-DSA tokens and
+keys are rejected with an `AlgorithmUnavailableException` (a subclass of
+`UnsupportedKeyException`) that says so, and RS256 and ES256 work as before.
+Because that is a property of the local environment rather than of the
+issuer's key, it is not recorded in the shared key cache, so a process with
+ML-DSA support using the same cache still verifies those tokens.  The process
+without ML-DSA support remembers it in memory instead, and does not download
+that key again until the cache retry interval (5 minutes by default) has
+passed.  To check at runtime:
+
+.. code-block:: python
+
+    from scitokens.utils.algorithms import supported_algorithms
+    print(supported_algorithms())  # e.g. ['RS256', 'ES256', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87']
+
+Signing a token with ML-DSA:
+
+.. code-block:: python
+
+    import scitokens
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA44PrivateKey
+    from scitokens.utils.algorithms import akp_jwk_thumbprint
+
+    private_key = MLDSA44PrivateKey.generate()
+    kid = akp_jwk_thumbprint("ML-DSA-44", private_key.public_key().public_bytes_raw())
+    token = scitokens.SciToken(key=private_key, key_id=kid)
+    token["scope"] = "storage.read:/"
+    serialized = token.serialize(issuer="https://issuer.example.org")
+
+Issuers publish ML-DSA public keys in their JWKS as RFC 9964 ``AKP`` keys.
+The ``alg`` member is required and must match the key; ``pub`` is the raw
+public key in base64url.  A published key that contains ``priv`` is rejected.
+``scitokens-admin-create-key`` uses the key's RFC 7638 JWK Thumbprint
+(RFC 9964 section 6) as the ``kid`` of a new ML-DSA key; RSA and EC keys keep
+their short four-character ``kid``.
+
+.. code-block:: json
+
+    {"kty": "AKP", "alg": "ML-DSA-44", "use": "sig",
+     "kid": "T4xl70S7MT6Zeq6r9V9fPJGVn76wfnXJ21-gyo0Gu6o", "pub": "<1750 base64url characters>"}
+
+ML-DSA tokens are much larger than ES256 tokens.  For a typical SciToken:
+
+============= ==============
+Algorithm     Token size
+============= ==============
+``ES256``     about 0.5 KB
+``RS256``     about 0.8 KB
+``ML-DSA-44`` about 3.7 KB
+``ML-DSA-65`` about 4.9 KB
+``ML-DSA-87`` about 6.6 KB
+============= ==============
+
+Many HTTP servers and proxies limit request headers to 8 KB, so
+``ML-DSA-44`` is recommended for bearer tokens.
+
+Creating keys
+~~~~~~~~~~~~~
+
+``scitokens-admin-create-key`` creates and converts keys.  ``--alg`` selects
+``RS256`` (the default), ``ES256`` (same as ``--ec``), ``ML-DSA-44``,
+``ML-DSA-65`` or ``ML-DSA-87``.  When reading an existing key with
+``--private-keyfile`` or ``--public-keyfile``, the algorithm is detected from
+the key.
+
+.. code-block:: shell
+
+    scitokens-admin-create-key --create-keys --alg ML-DSA-44 --pem-private > private.pem
+    scitokens-admin-create-key --private-keyfile private.pem --jwks-public > public.jwks
+
+ML-DSA private keys are written as PKCS#8 in the *seed-only* form, which is
+the only form ``cryptography`` can load.  OpenSSL 3.5 writes the seed plus the
+expanded key by default; convert such a key with:
+
+.. code-block:: shell
+
+    openssl pkey -in key.pem -provparam ml-dsa.output_formats=seed-only -out seed.pem
+
 Token Serialization
 -------------------
 

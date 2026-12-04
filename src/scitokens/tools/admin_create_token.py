@@ -4,13 +4,16 @@ Generate a SciToken from command-line inputs (and a local signing key).
 """
 
 import argparse
+import sys
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.backends import default_backend
 
 import scitokens
 
 import scitokens.utils.demo
+from scitokens.utils import algorithms
 
 
 def add_args():
@@ -49,11 +52,17 @@ def main():
         with open(args.keyfile, "r") as file_pointer:
             private_key_contents = file_pointer.read()
 
-        loaded_private_key = serialization.load_pem_private_key(
-            private_key_contents.encode(),
-            password=None, # Hey, it's a sample file committed to disk...
-            backend=default_backend()
-        )
+        try:
+            loaded_private_key = serialization.load_pem_private_key(
+                private_key_contents.encode(),
+                password=None, # Hey, it's a sample file committed to disk...
+                backend=default_backend()
+            )
+        except (ValueError, TypeError, UnsupportedAlgorithm) as ex:
+            print("Error: Unable to load private key {0}: {1}.{2}".format(
+                args.keyfile, ex, algorithms.mldsa_private_key_hint(private_key_contents)),
+                file=sys.stderr)
+            sys.exit(1)
 
         token = scitokens.SciToken(key=loaded_private_key, key_id=args.key_id)
 
