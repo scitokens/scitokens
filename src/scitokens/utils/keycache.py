@@ -8,6 +8,7 @@ import sqlite3
 import time
 import re
 import logging
+import threading
 from contextlib import closing
 from urllib.error import URLError
 
@@ -38,6 +39,16 @@ from urllib.error import URLError
 
 CACHE_FILENAME = "scitokens_keycache.sqllite"
 KEYCACHE_INSTANCE = None
+
+# Issuer keys this process cannot use because its cryptography lacks the
+# algorithm (AlgorithmUnavailableException), as
+# (issuer, key_id) -> (retry after, error message).  Kept in memory, not in the
+# shared SQLite cache, because another process may support the algorithm; it
+# still stops this process re-downloading the key for every token.
+_UNAVAILABLE_KEYS = {}
+_UNAVAILABLE_LOCK = threading.Lock()
+#: Most entries kept in ``_UNAVAILABLE_KEYS``; the oldest go first.
+MAX_UNAVAILABLE_KEYS = 1000
 
 class UnableToWriteKeyCache(SciTokensException):
     """
@@ -166,11 +177,47 @@ class KeyCache(object):
             logger.error(f'Keycache file is immutable. Detailed error: {ex}')
 
 
+    @staticmethod
+    def _recently_unavailable(issuer, key_id):
+        """Return the error message if this process recently found the key unusable, else None."""
+        now = time.time()
+        with _UNAVAILABLE_LOCK:
+            entry = _UNAVAILABLE_KEYS.get((issuer, key_id))
+            if entry is None:
+                return None
+            if entry[0] <= now:
+                del _UNAVAILABLE_KEYS[(issuer, key_id)]
+                return None
+        logging.getLogger("scitokens").debug(
+            "Issuer key not usable in this process; retry in %d seconds", int(entry[0] - now))
+        return entry[1]
+
+    @classmethod
+    def _check_unavailable(cls, issuer, key_id):
+        """Raise AlgorithmUnavailableException if this process recently found the key unusable."""
+        message = cls._recently_unavailable(issuer, key_id)
+        if message is not None:
+            raise AlgorithmUnavailableException(message)
+
+    @staticmethod
+    def _mark_unavailable(issuer, key_id, message, cache_retry_interval):
+        """Remember, in this process only, that a key cannot be used here."""
+        now = time.time()
+        with _UNAVAILABLE_LOCK:
+            for key in [k for k, v in _UNAVAILABLE_KEYS.items() if v[0] <= now]:
+                del _UNAVAILABLE_KEYS[key]
+            _UNAVAILABLE_KEYS.pop((issuer, key_id), None)
+            while len(_UNAVAILABLE_KEYS) >= MAX_UNAVAILABLE_KEYS:
+                del _UNAVAILABLE_KEYS[next(iter(_UNAVAILABLE_KEYS))]
+            _UNAVAILABLE_KEYS[(issuer, key_id)] = (now + cache_retry_interval, message)
+
     def _download_and_add_key(self, issuer, key_id, insecure, force_refresh, cache_retry_interval):
         """
         Download key data and add key (if possible)
         """
         logger = logging.getLogger("scitokens")
+        if not force_refresh:
+            self._check_unavailable(issuer, key_id)
         try:
             public_key, cache_timer = self._get_issuer_publickey(issuer, key_id, insecure)
         except ValueError as ex:
@@ -184,14 +231,18 @@ class KeyCache(object):
             # algorithm this environment does not support).  Surface that as-is
             # rather than as a missing key.  A malformed key is negative-cached
             # so it is not fetched again on every call.  A key this process
-            # merely lacks support for is not: the cache is shared, and a
-            # process with ML-DSA support must still fetch and use the key.
+            # merely lacks support for is remembered only in this process: the
+            # cache is shared, and a process with ML-DSA support must still
+            # fetch and use the key.
             logger.error("Issuer key is not usable: {0}".format(str(ex)))
-            if not force_refresh and not isinstance(ex, AlgorithmUnavailableException):
-                try:
-                    self._add_negative_cache_entry(issuer, key_id, cache_retry_interval)
-                except Exception as neg_ex:
-                    logger.error(neg_ex)
+            if not force_refresh:
+                if isinstance(ex, AlgorithmUnavailableException):
+                    self._mark_unavailable(issuer, key_id, str(ex), cache_retry_interval)
+                else:
+                    try:
+                        self._add_negative_cache_entry(issuer, key_id, cache_retry_interval)
+                    except Exception as neg_ex:
+                        logger.error(neg_ex)
             raise
         except Exception as ex:
             logger.error("No key was found in keycache and unable to get key: {0}".format(str(ex)))
@@ -257,7 +308,12 @@ class KeyCache(object):
             # If it's time to update the key, but the key is still valid
             if row and int(row['next_update']) < time.time() and self._check_validity(row):
                 # Try to update the key, but if it doesn't work, just return the saved one
+                # Skip the download if this process recently found the
+                # issuer's key unusable here
+                unavailable = None if force_refresh else self._recently_unavailable(issuer, key_id)
                 try:
+                    if unavailable is not None:
+                        raise AlgorithmUnavailableException(unavailable)
                     # Get the public key, probably from a webserver
                     public_key, cache_timer = self._get_issuer_publickey(issuer, key_id, insecure)
 
@@ -265,6 +321,9 @@ class KeyCache(object):
                     self.addkeyinfo(issuer, key_id, public_key, cache_timer)
                     return public_key
                 except Exception as ex:
+                    if (unavailable is None and not force_refresh
+                            and isinstance(ex, AlgorithmUnavailableException)):
+                        self._mark_unavailable(issuer, key_id, str(ex), cache_retry_interval)
                     logger.warning("Unable to get key triggered by next update: {0}".format(str(ex)))
                     keydata = self._parse_key_data(row['issuer'], row['key_id'], row['keydata'])
                     # Upgrade proof
@@ -384,7 +443,7 @@ class KeyCache(object):
                     break
 
         if raw_key == None:
-            raise MissingKeyException("Unable to find key at issuer {}".format(jwks_uri))
+            raise MissingKeyException("Unable to find key at issuer {}".format(algorithms.untrusted_repr(jwks_uri)))
 
         # Reject e.g. an ML-DSA 'alg' on an RSA or EC key
         algorithms.check_jwk_alg_consistency(raw_key)
@@ -406,7 +465,8 @@ class KeyCache(object):
             # ML-DSA (RFC 9964); parsed strictly
             public_key = algorithms.public_key_from_akp_jwk(raw_key)
         else:
-            raise UnsupportedKeyException("SciToken signed with an unsupported key type: {0}".format(raw_key['kty']))
+            raise UnsupportedKeyException("SciToken signed with an unsupported key type: {0}".format(
+                algorithms.untrusted_repr(raw_key['kty'])))
 
         return public_key, cache_timer
 

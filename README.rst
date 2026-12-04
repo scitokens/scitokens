@@ -97,7 +97,10 @@ keys are rejected with an `AlgorithmUnavailableException` (a subclass of
 `UnsupportedKeyException`) that says so, and RS256 and ES256 work as before.
 Because that is a property of the local environment rather than of the
 issuer's key, it is not recorded in the shared key cache, so a process with
-ML-DSA support using the same cache still verifies those tokens.  To check at runtime:
+ML-DSA support using the same cache still verifies those tokens.  The process
+without ML-DSA support remembers it in memory instead, and does not download
+that key again until the cache retry interval (5 minutes by default) has
+passed.  To check at runtime:
 
 .. code-block:: python
 

@@ -110,6 +110,8 @@ def cache_dir(tmp_path, monkeypatch):
     """Give every test its own key cache (including the KeyCache singleton)."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.setattr(keycache_mod, "KEYCACHE_INSTANCE", KeyCache())
+    # ... and its own per-process record of keys this process cannot use
+    monkeypatch.setattr(keycache_mod, "_UNAVAILABLE_KEYS", {})
     return tmp_path
 
 
@@ -457,6 +459,52 @@ def test_alg_consistency_ignores_non_string_alg(alg):
     algorithms.check_jwk_alg_consistency({"kty": "RSA", "alg": alg})
 
 
+UNTRUSTED_VALUES = [
+    ("newline and escape codes", "x\n2026-01-01 CRITICAL forged line\x1b[2J\r"),
+    ("bidi override", "abc‮def"),
+    ("huge string", "K" * 2000000),
+    ("huge list", ["A" * 100000] * 1000),
+    ("deep list", json.loads("[" * 500 + "]" * 500)),
+]
+
+
+@pytest.mark.parametrize("name,value", UNTRUSTED_VALUES, ids=[v[0] for v in UNTRUSTED_VALUES])
+def test_untrusted_repr(name, value):
+    text = algorithms.untrusted_repr(value)
+    assert len(text) <= algorithms.UNTRUSTED_REPR_LIMIT + 3
+    assert all(" " <= char <= "~" for char in text)
+
+
+def test_untrusted_repr_short_values_unchanged():
+    assert algorithms.untrusted_repr("OKP") == "'OKP'"
+    assert algorithms.untrusted_repr(["AKP"]) == "['AKP']"
+
+
+UNTRUSTED_JWKS = [
+    ("kty", lambda value: {"kty": value, "pub": b64url(os.urandom(32))}),
+    ("kty with ML-DSA alg", lambda value: {"kty": value, "alg": "ML-DSA-44", "pub": b64url(os.urandom(32))}),
+    ("alg on AKP key", lambda value: dict(fake_akp_jwk("ML-DSA-44", "x"), alg=value)),
+]
+
+
+@pytest.mark.parametrize("name,make_jwk", UNTRUSTED_JWKS, ids=[j[0] for j in UNTRUSTED_JWKS])
+@pytest.mark.parametrize("value", ["x\nforged line\x1b[2J", "K" * 2000000], ids=["control", "huge"])
+def test_untrusted_jwk_values_not_logged_raw(name, make_jwk, value, cache_dir, caplog):
+    """An issuer's JWKS cannot forge log lines or flood the log through error messages."""
+    bad = make_jwk(value)
+    bad["kid"] = "badkid"
+    issuer = Issuer(extra_keys=[bad])
+    with caplog.at_level("ERROR", logger="scitokens"):
+        with pytest.raises(UnsupportedKeyException) as excinfo:
+            scitokens.SciToken.deserialize(issuer.token(issuer.ec_key, "badkid"), insecure=True)
+    message = str(excinfo.value)
+    assert len(message) < 300
+    assert "\n" not in message and "\x1b" not in message
+    assert "Issuer key is not usable" in caplog.text
+    assert len(caplog.text) < 1000
+    assert "forged line\x1b" not in caplog.text
+
+
 def test_mixed_jwks_without_mldsa(cache_dir, mldsa_disabled):
     """Classic tokens verify, ML-DSA tokens fail clearly, when ML-DSA is unavailable."""
     issuer = Issuer(extra_keys=[fake_akp_jwk(alg, kid_for(alg)) for alg in MLDSA_ALGS])
@@ -554,7 +602,87 @@ def test_capable_verifier_after_incapable_one(mldsa_issuer, mldsa_keys, monkeypa
         scitokens.SciToken.deserialize(serialized, insecure=True)
 
     algorithms._MLDSA_SUPPORTED, algorithms._MLDSA_MODULE, algorithms._REGISTERED = saved
+    # The capable verifier is another process, without the first one's
+    # in-memory record of keys it could not use
+    monkeypatch.setattr(keycache_mod, "_UNAVAILABLE_KEYS", {})
     assert scitokens.SciToken.deserialize(serialized, insecure=True)["test"] == "true"
+
+
+class FetchCounter(object):
+    """Wrap ``KeyCache._get_issuer_publickey`` and count the issuer downloads."""
+
+    def __init__(self, monkeypatch):
+        """Install the counting wrapper for the rest of the test."""
+        self.calls = 0
+        real = KeyCache._get_issuer_publickey
+
+        def counting(*args, **kwargs):
+            self.calls += 1
+            return real(*args, **kwargs)
+        monkeypatch.setattr(KeyCache, "_get_issuer_publickey", staticmethod(counting))
+
+
+def test_unavailable_key_not_refetched(cache_dir, mldsa_disabled, monkeypatch):
+    """A key this process cannot use is downloaded once per retry interval, not per token."""
+    issuer = Issuer(extra_keys=[fake_akp_jwk("ML-DSA-44", "pqkid")])
+    cache = KeyCache()
+    fetches = FetchCounter(monkeypatch)
+    for _ in range(5):
+        with pytest.raises(AlgorithmUnavailableException) as excinfo:
+            cache.getkeyinfo(issuer.url, "pqkid", insecure=True)
+        assert "ML-DSA-44 is not available" in str(excinfo.value)
+    assert fetches.calls == 1
+    # Still nothing in the shared cache
+    assert not [r for r in _cache_rows(cache) if r[1] == "pqkid"]
+    # Other keys at the same issuer are unaffected
+    assert cache.getkeyinfo(issuer.url, Issuer.EC_KID, insecure=True) is not None
+    # force_refresh always downloads
+    with pytest.raises(AlgorithmUnavailableException):
+        cache.getkeyinfo(issuer.url, "pqkid", insecure=True, force_refresh=True)
+    assert fetches.calls == 3
+
+
+def test_unavailable_key_retried_after_interval(cache_dir, mldsa_disabled, monkeypatch):
+    issuer = Issuer(extra_keys=[fake_akp_jwk("ML-DSA-44", "pqkid")])
+    cache = KeyCache()
+    fetches = FetchCounter(monkeypatch)
+    for _ in range(3):
+        with pytest.raises(AlgorithmUnavailableException):
+            cache.getkeyinfo(issuer.url, "pqkid", insecure=True, cache_retry_interval=0)
+    assert fetches.calls == 3
+
+
+def test_unavailable_key_not_refetched_on_update(cache_dir, monkeypatch):
+    """A cached ML-DSA key due for update is not re-downloaded per token where ML-DSA is unavailable."""
+    issuer = Issuer(extra_keys=[fake_akp_jwk("ML-DSA-44", "pqkid")])
+    cache = KeyCache()
+    keydata = json.dumps({"pub_key": fake_mldsa_spki_pem("ML-DSA-44")})
+    now = time.time()
+    with sqlite3.connect(cache.cache_location) as conn:
+        # Still valid, but past its next update time
+        conn.execute("INSERT INTO keycache VALUES(?, ?, ?, ?, ?)",
+                     [issuer.url, now + 3600, "pqkid", keydata, now - 60])
+    if _crypto_can_load_mldsa():
+        _raise_on_load(monkeypatch, UnsupportedAlgorithm("ML-DSA not supported by this backend"))
+    disable_mldsa(monkeypatch)
+    fetches = FetchCounter(monkeypatch)
+    for _ in range(3):
+        with pytest.raises(AlgorithmUnavailableException):
+            cache.getkeyinfo(issuer.url, "pqkid", insecure=True)
+    assert fetches.calls == 1
+    # The row is kept for processes that can use it
+    assert [(r[0], r[1]) for r in _cache_rows(cache)] == [(issuer.url, "pqkid")]
+
+
+def test_unavailable_keys_bounded(cache_dir, monkeypatch):
+    monkeypatch.setattr(keycache_mod, "MAX_UNAVAILABLE_KEYS", 3)
+    for i in range(5):
+        KeyCache._mark_unavailable("https://issuer.example.com", "kid{0}".format(i), "unavailable", 300)
+    assert list(keycache_mod._UNAVAILABLE_KEYS) == [("https://issuer.example.com", "kid{0}".format(i))
+                                                    for i in (2, 3, 4)]
+    with pytest.raises(AlgorithmUnavailableException):
+        KeyCache._check_unavailable("https://issuer.example.com", "kid4")
+    KeyCache._check_unavailable("https://issuer.example.com", "kid0")
 
 
 def test_missing_kid_still_missing_key(cache_dir):

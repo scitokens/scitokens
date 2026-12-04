@@ -19,6 +19,7 @@ import hmac
 import json
 import logging
 import re
+import reprlib
 import threading
 
 import jwt
@@ -56,6 +57,26 @@ _MLDSA_SUPPORTED = None
 
 _REGISTER_LOCK = threading.Lock()
 _REGISTERED = False
+
+#: Longest rendering of an untrusted value (for example a JWK member from an
+#: issuer's JWKS or its ``jwks_uri``) that is put into an error message or log line.
+UNTRUSTED_REPR_LIMIT = 128
+
+_UNTRUSTED_REPR = reprlib.Repr()
+_UNTRUSTED_REPR.maxstring = UNTRUSTED_REPR_LIMIT
+_UNTRUSTED_REPR.maxother = UNTRUSTED_REPR_LIMIT
+
+
+def untrusted_repr(value):
+    """Return a short, ASCII-only repr of an untrusted value for error messages and logs."""
+    # Whoever presents a token chooses its issuer, so JWKS contents are
+    # attacker-controlled.  Escaping newlines, terminal control codes and
+    # non-ASCII text stops forged log lines; the length cap stops one token
+    # writing megabytes to the log.
+    text = _UNTRUSTED_REPR.repr(value).encode("ascii", "backslashreplace").decode("ascii")
+    if len(text) > UNTRUSTED_REPR_LIMIT:
+        text = text[:UNTRUSTED_REPR_LIMIT] + "..."
+    return text
 
 
 def mldsa_unsupported_message(alg="ML-DSA"):
@@ -200,8 +221,8 @@ def _parse_akp_jwk(jwk, expected_alg=None, allow_private=False):
     if not isinstance(alg, str):
         raise ValueError("AKP JWK 'alg' must be a string")
     if alg not in MLDSA_PARAMS:
-        raise ValueError("AKP JWK 'alg' {0!r} is not a supported ML-DSA algorithm "
-                         "({1})".format(alg, ", ".join(MLDSA_PARAMS)))
+        raise ValueError("AKP JWK 'alg' {0} is not a supported ML-DSA algorithm "
+                         "({1})".format(untrusted_repr(alg), ", ".join(MLDSA_PARAMS)))
     if expected_alg is not None and alg != expected_alg:
         raise ValueError("AKP JWK 'alg' {0!r} does not match {1}".format(alg, expected_alg))
     if "priv" in jwk and not allow_private:
@@ -239,7 +260,7 @@ def check_jwk_alg_consistency(jwk):
     alg = jwk.get("alg")
     if kty != "AKP" and isinstance(alg, str) and alg in MLDSA_PARAMS:
         raise UnsupportedKeyException(
-            "JWK with 'kty' {0!r} cannot be used with ML-DSA algorithm {1!r}".format(kty, alg))
+            "JWK with 'kty' {0} cannot be used with ML-DSA algorithm {1!r}".format(untrusted_repr(kty), alg))
 
 
 def public_key_from_akp_jwk(jwk):
