@@ -1,6 +1,4 @@
-"""
-Tests for ML-DSA support in the command-line tools.
-"""
+"""Tests for ML-DSA support in the command-line tools."""
 
 import base64
 import json

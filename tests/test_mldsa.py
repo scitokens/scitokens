@@ -1,5 +1,4 @@
-"""
-Tests for ML-DSA (RFC 9964) signing and verification.
+"""Tests for ML-DSA (RFC 9964) signing and verification.
 
 Tests marked ``mldsa`` need ML-DSA support in cryptography; they skip
 without it (or fail, when SCITOKENS_REQUIRE_MLDSA is set).  The remaining
@@ -116,9 +115,9 @@ def cache_dir(tmp_path, monkeypatch):
 
 
 def disable_mldsa(monkeypatch):
-    """
-    Make scitokens behave as if cryptography had no ML-DSA support.  The
-    registration flag is restored afterwards too, since registration
+    """Make scitokens behave as if cryptography had no ML-DSA support.
+
+    The registration flag is restored afterwards too, since registration
     attempted while "unsupported" would otherwise stick for the process.
     """
     monkeypatch.setattr(algorithms, "_MLDSA_SUPPORTED", False)
@@ -138,6 +137,7 @@ class Issuer(object):
     EC_KID = "ec_kid"
 
     def __init__(self, extra_keys=None):
+        """Start a JWKS server serving the test RSA and EC keys plus ``extra_keys``."""
         self.rsa_key, self.ec_key = load_test_keys()
         rsa_numbers = self.rsa_key.public_key().public_numbers()
         ec_numbers = self.ec_key.public_key().public_numbers()
