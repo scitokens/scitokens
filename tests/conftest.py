@@ -1,3 +1,5 @@
+"""Shared pytest options, markers and fixtures for the SciTokens tests."""
+
 import os
 from pathlib import Path
 
@@ -29,6 +31,7 @@ def _mldsa_required():
 
 
 def pytest_runtest_setup(item):
+    """Skip (or fail, if required) ``mldsa`` tests where ML-DSA is unavailable."""
     if "mldsa" not in item.keywords:
         return
     from scitokens.utils import algorithms

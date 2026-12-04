@@ -310,6 +310,7 @@ def mldsa_private_key_hint(data):
 
 class MLDSAAlgorithm(Algorithm):
     """PyJWT algorithm implementing pure ML-DSA (RFC 9964) with an empty context."""
+
     # Works with PyJWT 2.2 and later.  Instances are only created when ML-DSA
     # is supported by the installed cryptography.
 
@@ -328,6 +329,7 @@ class MLDSAAlgorithm(Algorithm):
         self._crypto_key_types = (self._priv_cls, self._pub_cls)
 
     def prepare_key(self, key):
+        """Return a key object of this parameter set from a key object or PEM."""
         if isinstance(key, (self._priv_cls, self._pub_cls)):
             return key
         if isinstance(key, str):
@@ -346,12 +348,14 @@ class MLDSAAlgorithm(Algorithm):
         raise InvalidKeyError("Expecting an {0} private or public key".format(self.name))
 
     def sign(self, msg, key):
+        """Sign ``msg`` with an ML-DSA private key of this parameter set."""
         if not isinstance(key, self._priv_cls):
             raise InvalidKeyError("Signing with {0} requires an {0} private key".format(self.name))
         # Pure ML-DSA with an empty context string, as RFC 9964 requires.
         return key.sign(msg)
 
     def verify(self, msg, key, sig):
+        """Return True if ``sig`` is a valid signature of ``msg`` by ``key``."""
         if isinstance(key, self._priv_cls):
             key = key.public_key()
         if not isinstance(key, self._pub_cls):
@@ -365,6 +369,7 @@ class MLDSAAlgorithm(Algorithm):
         return True
 
     def to_jwk(self, key_obj, as_dict=False):
+        """Return an RFC 9964 AKP JWK (``priv`` only for private keys)."""
         if isinstance(key_obj, self._priv_cls):
             pub = key_obj.public_key().public_bytes_raw()
             seed = key_obj.private_bytes_raw()
@@ -381,6 +386,7 @@ class MLDSAAlgorithm(Algorithm):
         return json.dumps(jwk)
 
     def from_jwk(self, jwk):
+        """Build a key from an AKP JWK, raising InvalidKeyError on any problem."""
         try:
             if isinstance(jwk, (str, bytes)):
                 jwk = json.loads(jwk)
