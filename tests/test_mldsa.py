@@ -582,6 +582,33 @@ def test_negative_cache_for_malformed_key(cache_dir):
     assert cache.getkeyinfo(issuer.url, "pqkid", insecure=True) is None
 
 
+NO_KEY_HEADERS = ["none", "HS256", "RS256", "ES256", "ML-DSA-44", "ML-DSA-65", "PS256"]
+
+
+@pytest.mark.parametrize("header_alg", NO_KEY_HEADERS)
+def test_negative_cache_hit_is_missing_key(header_alg, cache_dir, monkeypatch):
+    """While a key is negative-cached, every token for it fails as MissingKeyException, before PyJWT."""
+    kid = "pq\nkid" + "K" * 1000
+    bad = dict(fake_akp_jwk("ML-DSA-44", kid), priv=b64url(os.urandom(32)))
+    issuer = Issuer(extra_keys=[bad])
+    payload = {"iss": issuer.url, "exp": int(time.time()) + 600, "scope": "write:/"}
+    with pytest.raises(UnsupportedKeyException):
+        scitokens.SciToken.deserialize(forge_token({"alg": "ML-DSA-44", "kid": kid}, payload), insecure=True)
+
+    def no_verify(*args, **kwargs):
+        raise AssertionError("no algorithm should be asked to verify without a key")
+    monkeypatch.setattr(algorithms, "algorithm_for_public_key", no_verify)
+    fetches = FetchCounter(monkeypatch)
+    for signature in (b"", b"\x00" * 64):
+        token = forge_token({"alg": header_alg, "typ": "JWT", "kid": kid}, payload, signature=signature)
+        with pytest.raises(MissingKeyException) as excinfo:
+            scitokens.SciToken.deserialize(token, insecure=True)
+        message = str(excinfo.value)
+        assert "No usable key" in message
+        assert "\n" not in message and len(message) < 500
+    assert fetches.calls == 0
+
+
 def test_no_negative_cache_without_mldsa(cache_dir, mldsa_disabled):
     """Lacking ML-DSA is local to this process, so the shared cache is left alone."""
     issuer = Issuer(extra_keys=[fake_akp_jwk("ML-DSA-44", "pqkid")])

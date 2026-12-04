@@ -294,14 +294,19 @@ class SciToken(object):
         else:
             issuer_public_key = algorithms.load_public_key_pem(public_key)
 
+        if issuer_public_key is None:
+            # No key: the issuer's key failed recently and is negative-cached.
+            # Refuse here rather than rely on every PyJWT algorithm rejecting
+            # a missing key.  The issuer and key ID come from the token.
+            raise MissingKeyException(
+                "No usable key for issuer {0}, key ID {1}: it could not be loaded recently "
+                "and will be retried later".format(
+                    algorithms.untrusted_repr(unverified_payload.get('iss')),
+                    algorithms.untrusted_repr(unverified_headers.get('kid'))))
+
         # Each key verifies exactly one algorithm, chosen by the key type, so a
         # token can never be checked with an algorithm the key was not meant for.
-        if issuer_public_key is None:
-            # No key (e.g. a negative cache entry).  Let PyJWT fail exactly as
-            # it always has; no algorithm can verify without a key.
-            key_algorithms = algorithms.supported_algorithms()
-        else:
-            key_algorithms = [algorithms.algorithm_for_public_key(issuer_public_key)]
+        key_algorithms = [algorithms.algorithm_for_public_key(issuer_public_key)]
         claims = jwt.decode(serialized_token, issuer_public_key, algorithms=key_algorithms,
                             options={"verify_aud": False})
 
