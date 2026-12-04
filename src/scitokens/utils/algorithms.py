@@ -65,13 +65,10 @@ def mldsa_unsupported_message(alg="ML-DSA"):
 
 
 def _probe_mldsa():
-    """
-    Import the ML-DSA module and check that it actually works.
-
-    A version check is not enough: cryptography 48+ built against an older
-    OpenSSL or LibreSSL raises UnsupportedAlgorithm from every ML-DSA
-    constructor.
-    """
+    """Import the ML-DSA module and check that it actually works."""
+    # A version check is not enough: cryptography 48+ built against an older
+    # OpenSSL or LibreSSL raises UnsupportedAlgorithm from every ML-DSA
+    # constructor.
     try:
         from cryptography.hazmat.primitives.asymmetric import mldsa
     except ImportError:
@@ -89,11 +86,8 @@ def _probe_mldsa():
 
 
 def _mldsa_module():
-    """
-    Return the cryptography ML-DSA module if ML-DSA works here, else None.
-
-    The probe runs once per process; the result is cached.
-    """
+    """Return the cryptography ML-DSA module if ML-DSA works here, else None."""
+    # The probe runs once per process; the result is cached.
     global _MLDSA_MODULE, _MLDSA_SUPPORTED
     if _MLDSA_SUPPORTED is None:
         with _PROBE_LOCK:
@@ -138,11 +132,8 @@ def _mldsa_alg_for_key(key, private):
 
 
 def algorithm_for_private_key(key):
-    """
-    Return the single JWS algorithm to sign with for a private key object.
-
-    :raises UnsupportedKeyException: if the key type is not supported.
-    """
+    """Return the single JWS algorithm to sign with for a private key object."""
+    # :raises UnsupportedKeyException: if the key type is not supported.
     if isinstance(key, rsa.RSAPrivateKey):
         return "RS256"
     if isinstance(key, ec.EllipticCurvePrivateKey):
@@ -157,14 +148,11 @@ def algorithm_for_private_key(key):
 
 
 def algorithm_for_public_key(key):
-    """
-    Return the single JWS algorithm that a public key object may verify.
-
-    Each key is bound to exactly one algorithm, so a token can never be
-    verified with an algorithm the key was not meant for.
-
-    :raises UnsupportedKeyException: if the key type is not supported.
-    """
+    """Return the single JWS algorithm that a public key object may verify."""
+    # Each key is bound to exactly one algorithm, so a token can never be
+    # verified with an algorithm the key was not meant for.
+    #
+    # :raises UnsupportedKeyException: if the key type is not supported.
     if isinstance(key, rsa.RSAPublicKey):
         return "RS256"
     if isinstance(key, ec.EllipticCurvePublicKey):
@@ -179,11 +167,8 @@ def algorithm_for_public_key(key):
 
 
 def _b64url_decode_strict(value, name):
-    """
-    Decode a base64url string (padding tolerated).
-
-    :raises ValueError: if the value is not a valid base64url string.
-    """
+    """Decode a base64url string (padding tolerated)."""
+    # :raises ValueError: if the value is not a valid base64url string.
     if not isinstance(value, str):
         raise ValueError("'{0}' must be a base64url string".format(name))
     if not _B64URL_RE.match(value):
@@ -201,12 +186,9 @@ def _b64url_encode(data):
 
 
 def _parse_akp_jwk(jwk, expected_alg=None, allow_private=False):
-    """
-    Validate an RFC 9964 AKP JWK and return (alg, pub bytes, seed bytes or None).
-
-    :raises ValueError: describing the first problem found.  Messages never
-        include key material.
-    """
+    """Validate an RFC 9964 AKP JWK and return (alg, pub bytes, seed bytes or None)."""
+    # :raises ValueError: describing the first problem found.  Messages never
+    # include key material.
     if not isinstance(jwk, dict):
         raise ValueError("JWK must be a JSON object")
     if jwk.get("kty") != "AKP":
@@ -236,14 +218,11 @@ def _parse_akp_jwk(jwk, expected_alg=None, allow_private=False):
 
 
 def check_jwk_alg_consistency(jwk):
-    """
-    Reject JWKs whose ``alg`` names an ML-DSA algorithm for a non-AKP key type.
-
-    AKP keys with a non-ML-DSA ``alg`` are rejected by
-    :func:`public_key_from_akp_jwk`.
-
-    :raises UnsupportedKeyException: on a mismatch.
-    """
+    """Reject JWKs whose ``alg`` names an ML-DSA algorithm for a non-AKP key type."""
+    # AKP keys with a non-ML-DSA ``alg`` are rejected by
+    # :func:`public_key_from_akp_jwk`.
+    #
+    # :raises UnsupportedKeyException: on a mismatch.
     kty = jwk.get("kty")
     alg = jwk.get("alg")
     if kty != "AKP" and alg in MLDSA_PARAMS:
@@ -252,12 +231,9 @@ def check_jwk_alg_consistency(jwk):
 
 
 def public_key_from_akp_jwk(jwk):
-    """
-    Build an ML-DSA public key from an RFC 9964 AKP JWK, strictly.
-
-    :raises UnsupportedKeyException: if the JWK is malformed, contains a
-        private key, or ML-DSA is not supported here.
-    """
+    """Build an ML-DSA public key from an RFC 9964 AKP JWK, strictly."""
+    # :raises UnsupportedKeyException: if the JWK is malformed, contains a
+    # private key, or ML-DSA is not supported here.
     try:
         alg, pub, _ = _parse_akp_jwk(jwk)
     except ValueError as ex:
@@ -272,14 +248,11 @@ def public_key_from_akp_jwk(jwk):
 
 
 def load_public_key_pem(data):
-    """
-    Load a PEM (SubjectPublicKeyInfo) public key.
-
-    A key this environment cannot handle (for example an ML-DSA key where
-    ML-DSA is unsupported) raises :class:`UnsupportedKeyException` rather
-    than cryptography's ``UnsupportedAlgorithm`` or ``ValueError``.  Any
-    other parse failure (malformed PEM) raises ``ValueError`` as before.
-    """
+    """Load a PEM (SubjectPublicKeyInfo) public key."""
+    # A key this environment cannot handle (for example an ML-DSA key where
+    # ML-DSA is unsupported) raises :class:`UnsupportedKeyException` rather
+    # than cryptography's ``UnsupportedAlgorithm`` or ``ValueError``.  Any
+    # other parse failure (malformed PEM) raises ``ValueError`` as before.
     if isinstance(data, str):
         data = data.encode()
     try:
@@ -318,14 +291,11 @@ def _looks_like_mldsa(data):
 
 
 def mldsa_private_key_hint(data):
-    """
-    Return a hint for PEM private key bytes that failed to load.
-
-    The hint is non-empty only if the key looks like an ML-DSA key.
-
-    OpenSSL 3.5 writes ML-DSA private keys as seed plus expanded key by
-    default; cryptography loads only the seed-only form.
-    """
+    """Return a hint for PEM private key bytes that failed to load."""
+    # The hint is non-empty only if the key looks like an ML-DSA key.
+    #
+    # OpenSSL 3.5 writes ML-DSA private keys as seed plus expanded key by
+    # default; cryptography loads only the seed-only form.
     if isinstance(data, str):
         data = data.encode()
     if not _looks_like_mldsa(data):
@@ -339,12 +309,9 @@ def mldsa_private_key_hint(data):
 
 
 class MLDSAAlgorithm(Algorithm):
-    """
-    PyJWT algorithm implementing pure ML-DSA (RFC 9964) with an empty context.
-
-    Works with PyJWT 2.2 and later.  Instances are only created when ML-DSA
-    is supported by the installed cryptography.
-    """
+    """PyJWT algorithm implementing pure ML-DSA (RFC 9964) with an empty context."""
+    # Works with PyJWT 2.2 and later.  Instances are only created when ML-DSA
+    # is supported by the installed cryptography.
 
     def __init__(self, name):
         """Create the algorithm for one ML-DSA parameter set, e.g. ``ML-DSA-44``."""
@@ -431,13 +398,10 @@ class MLDSAAlgorithm(Algorithm):
 
 
 def ensure_mldsa_registered():
-    """
-    Make the ML-DSA algorithms available to PyJWT's module-level API.
-
-    Idempotent and thread-safe.  Registers scitokens' implementation only for
-    ML-DSA names PyJWT does not already handle, and only when ML-DSA actually
-    works here.  Never replaces or removes PyJWT's own algorithms.
-    """
+    """Make the ML-DSA algorithms available to PyJWT's module-level API."""
+    # Idempotent and thread-safe.  Registers scitokens' implementation only for
+    # ML-DSA names PyJWT does not already handle, and only when ML-DSA actually
+    # works here.  Never replaces or removes PyJWT's own algorithms.
     global _REGISTERED
     if _REGISTERED:
         return

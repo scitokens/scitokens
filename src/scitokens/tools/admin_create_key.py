@@ -113,10 +113,7 @@ def _create_private_key(alg):
 
 
 def _make_kid(public_key, alg):
-    """
-    The kid is the first 4 hex characters of SHA-256 over the RSA modulus,
-    the EC x coordinate, or the raw ML-DSA public key.
-    """
+    """Return the kid: first 4 hex chars of SHA-256 of the RSA n, EC x, or raw ML-DSA public key."""
     digest = hashes.Hash(hashes.SHA256(), backend=default_backend())
     if alg in algorithms.MLDSA_PARAMS:
         digest.update(public_key.public_bytes_raw())
