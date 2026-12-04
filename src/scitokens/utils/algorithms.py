@@ -1,17 +1,16 @@
-"""Signing algorithm support for SciTokens, including ML-DSA (RFC 9964).
+"""Signing algorithm support for SciTokens, including ML-DSA (RFC 9964)."""
 
-RS256 and ES256 are handled entirely by PyJWT.  ML-DSA (FIPS 204, the
-post-quantum signature scheme) needs ``cryptography>=48`` built against
-OpenSSL 3.5 or later.  PyJWT releases up to at least 2.15 do not know about
-ML-DSA, so this module provides a small :class:`jwt.algorithms.Algorithm`
-implementation and registers it with PyJWT the first time it is needed.  When
-PyJWT ships native ML-DSA support, that implementation is used instead and
-nothing is registered.
-
-Nothing in this module imports the ``cryptography`` ML-DSA module at import
-time, so it stays importable on platforms whose ``cryptography`` has no
-ML-DSA support (for example the EL8/EL9 distribution packages).
-"""
+# RS256 and ES256 are handled entirely by PyJWT.  ML-DSA (FIPS 204, the
+# post-quantum signature scheme) needs ``cryptography>=48`` built against
+# OpenSSL 3.5 or later.  PyJWT releases up to at least 2.15 do not know about
+# ML-DSA, so this module provides a small :class:`jwt.algorithms.Algorithm`
+# implementation and registers it with PyJWT the first time it is needed.  When
+# PyJWT ships native ML-DSA support, that implementation is used instead and
+# nothing is registered.
+#
+# Nothing in this module imports the ``cryptography`` ML-DSA module at import
+# time, so it stays importable on platforms whose ``cryptography`` has no
+# ML-DSA support (for example the EL8/EL9 distribution packages).
 
 import base64
 import binascii
@@ -59,7 +58,8 @@ _REGISTERED = False
 
 
 def mldsa_unsupported_message(alg="ML-DSA"):
-    """Return the error message for an ML-DSA algorithm that is unavailable.
+    """
+    Return the error message for an ML-DSA algorithm that is unavailable.
 
     Used whenever an ML-DSA algorithm is requested but the installed
     ``cryptography`` cannot provide it.
@@ -70,7 +70,8 @@ def mldsa_unsupported_message(alg="ML-DSA"):
 
 
 def _probe_mldsa():
-    """Import the ML-DSA module and check that it actually works.
+    """
+    Import the ML-DSA module and check that it actually works.
 
     A version check is not enough: cryptography 48+ built against an older
     OpenSSL or LibreSSL raises UnsupportedAlgorithm from every ML-DSA
@@ -93,7 +94,8 @@ def _probe_mldsa():
 
 
 def _mldsa_module():
-    """Return the cryptography ML-DSA module if ML-DSA works here, else None.
+    """
+    Return the cryptography ML-DSA module if ML-DSA works here, else None.
 
     The probe runs once per process; the result is cached.
     """
@@ -141,7 +143,8 @@ def _mldsa_alg_for_key(key, private):
 
 
 def algorithm_for_private_key(key):
-    """Return the single JWS algorithm to sign with for a private key object.
+    """
+    Return the single JWS algorithm to sign with for a private key object.
 
     :raises UnsupportedKeyException: if the key type is not supported.
     """
@@ -159,7 +162,8 @@ def algorithm_for_private_key(key):
 
 
 def algorithm_for_public_key(key):
-    """Return the single JWS algorithm that a public key object may verify.
+    """
+    Return the single JWS algorithm that a public key object may verify.
 
     Each key is bound to exactly one algorithm, so a token can never be
     verified with an algorithm the key was not meant for.
@@ -180,7 +184,8 @@ def algorithm_for_public_key(key):
 
 
 def _b64url_decode_strict(value, name):
-    """Decode a base64url string (padding tolerated).
+    """
+    Decode a base64url string (padding tolerated).
 
     :raises ValueError: if the value is not a valid base64url string.
     """
@@ -201,7 +206,8 @@ def _b64url_encode(data):
 
 
 def _parse_akp_jwk(jwk, expected_alg=None, allow_private=False):
-    """Validate an RFC 9964 AKP JWK and return (alg, pub bytes, seed bytes or None).
+    """
+    Validate an RFC 9964 AKP JWK and return (alg, pub bytes, seed bytes or None).
 
     :raises ValueError: describing the first problem found.  Messages never
         include key material.
@@ -235,7 +241,8 @@ def _parse_akp_jwk(jwk, expected_alg=None, allow_private=False):
 
 
 def check_jwk_alg_consistency(jwk):
-    """Reject JWKs whose ``alg`` names an ML-DSA algorithm for a non-AKP key type.
+    """
+    Reject JWKs whose ``alg`` names an ML-DSA algorithm for a non-AKP key type.
 
     AKP keys with a non-ML-DSA ``alg`` are rejected by
     :func:`public_key_from_akp_jwk`.
@@ -250,7 +257,8 @@ def check_jwk_alg_consistency(jwk):
 
 
 def public_key_from_akp_jwk(jwk):
-    """Build an ML-DSA public key from an RFC 9964 AKP JWK, strictly.
+    """
+    Build an ML-DSA public key from an RFC 9964 AKP JWK, strictly.
 
     :raises UnsupportedKeyException: if the JWK is malformed, contains a
         private key, or ML-DSA is not supported here.
@@ -269,7 +277,8 @@ def public_key_from_akp_jwk(jwk):
 
 
 def load_public_key_pem(data):
-    """Load a PEM (SubjectPublicKeyInfo) public key.
+    """
+    Load a PEM (SubjectPublicKeyInfo) public key.
 
     A key this environment cannot handle (for example an ML-DSA key where
     ML-DSA is unsupported) raises :class:`UnsupportedKeyException` rather
@@ -314,7 +323,8 @@ def _looks_like_mldsa(data):
 
 
 def mldsa_private_key_hint(data):
-    """Return a hint for PEM private key bytes that failed to load.
+    """
+    Return a hint for PEM private key bytes that failed to load.
 
     The hint is non-empty only if the key looks like an ML-DSA key.
 
@@ -334,7 +344,8 @@ def mldsa_private_key_hint(data):
 
 
 class MLDSAAlgorithm(Algorithm):
-    """PyJWT algorithm implementing pure ML-DSA (RFC 9964) with an empty context.
+    """
+    PyJWT algorithm implementing pure ML-DSA (RFC 9964) with an empty context.
 
     Works with PyJWT 2.2 and later.  Instances are only created when ML-DSA
     is supported by the installed cryptography.
@@ -425,7 +436,8 @@ class MLDSAAlgorithm(Algorithm):
 
 
 def ensure_mldsa_registered():
-    """Make the ML-DSA algorithms available to PyJWT's module-level API.
+    """
+    Make the ML-DSA algorithms available to PyJWT's module-level API.
 
     Idempotent and thread-safe.  Registers scitokens' implementation only for
     ML-DSA names PyJWT does not already handle, and only when ML-DSA actually

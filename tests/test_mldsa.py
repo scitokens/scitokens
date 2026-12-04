@@ -1,10 +1,9 @@
-"""Tests for ML-DSA (RFC 9964) signing and verification.
+"""Tests for ML-DSA (RFC 9964) signing and verification."""
 
-Tests marked ``mldsa`` need ML-DSA support in cryptography; they skip
-without it (or fail, when SCITOKENS_REQUIRE_MLDSA is set).  The remaining
-tests check behaviour that must hold everywhere, including where ML-DSA is
-unavailable (simulated with the ``mldsa_disabled`` fixture).
-"""
+# Tests marked ``mldsa`` need ML-DSA support in cryptography; they skip
+# without it (or fail, when SCITOKENS_REQUIRE_MLDSA is set).  The remaining
+# tests check behaviour that must hold everywhere, including where ML-DSA is
+# unavailable (simulated with the ``mldsa_disabled`` fixture).
 
 import base64
 import json
@@ -115,7 +114,8 @@ def cache_dir(tmp_path, monkeypatch):
 
 
 def disable_mldsa(monkeypatch):
-    """Make scitokens behave as if cryptography had no ML-DSA support.
+    """
+    Make scitokens behave as if cryptography had no ML-DSA support.
 
     The registration flag is restored afterwards too, since registration
     attempted while "unsupported" would otherwise stick for the process.
