@@ -705,11 +705,60 @@ def test_unavailable_keys_bounded(cache_dir, monkeypatch):
     monkeypatch.setattr(keycache_mod, "MAX_UNAVAILABLE_KEYS", 3)
     for i in range(5):
         KeyCache._mark_unavailable("https://issuer.example.com", "kid{0}".format(i), "unavailable", 300)
-    assert list(keycache_mod._UNAVAILABLE_KEYS) == [("https://issuer.example.com", "kid{0}".format(i))
-                                                    for i in (2, 3, 4)]
+    assert list(keycache_mod._UNAVAILABLE_KEYS) == [
+        keycache_mod._unavailable_lookup_key("https://issuer.example.com", "kid{0}".format(i)) for i in (2, 3, 4)]
     with pytest.raises(AlgorithmUnavailableException):
         KeyCache._check_unavailable("https://issuer.example.com", "kid4")
     KeyCache._check_unavailable("https://issuer.example.com", "kid0")
+
+
+def test_unavailable_keys_bounded_by_size(cache_dir, monkeypatch):
+    """Token-supplied issuer and kid strings are not kept, however long they are."""
+    monkeypatch.setattr(keycache_mod, "_UNAVAILABLE_KEYS", {})
+    issuer, kid = "https://" + "i" * 1000000, "k" * 1000000
+    KeyCache._mark_unavailable(issuer, kid, "m" * 1000000, 300)
+    KeyCache._mark_unavailable(issuer, None, "unavailable", 300)
+    for lookup_key, (_, message) in keycache_mod._UNAVAILABLE_KEYS.items():
+        assert isinstance(lookup_key, bytes) and len(lookup_key) == 32
+        assert len(message) <= keycache_mod.MAX_UNAVAILABLE_MESSAGE
+    with pytest.raises(AlgorithmUnavailableException):
+        KeyCache._check_unavailable(issuer, kid)
+    with pytest.raises(AlgorithmUnavailableException):
+        KeyCache._check_unavailable(issuer, None)
+    # Distinct keys stay distinct
+    KeyCache._check_unavailable(issuer, kid[:-1])
+    KeyCache._check_unavailable(issuer + "/", kid)
+
+
+def test_unavailable_marker_cleared_by_usable_download(cache_dir, monkeypatch):
+    """A download that returns a usable key clears the marker, even if SQLite is unusable."""
+    monkeypatch.setattr(keycache_mod, "_UNAVAILABLE_KEYS", {})
+    issuer = Issuer()
+    cache = KeyCache()
+    monkeypatch.setattr(cache, "cache_location", str(cache_dir / "missing-dir" / "keycache.sqlite"))
+    KeyCache._mark_unavailable(issuer.url, Issuer.EC_KID, "ML-DSA-44 is not available", 300)
+    with pytest.raises(AlgorithmUnavailableException):
+        cache.getkeyinfo(issuer.url, Issuer.EC_KID, insecure=True)
+
+    assert cache.getkeyinfo(issuer.url, Issuer.EC_KID, insecure=True, force_refresh=True) is not None
+    # The next ordinary lookup downloads again rather than repeating the old error
+    assert cache.getkeyinfo(issuer.url, Issuer.EC_KID, insecure=True) is not None
+
+
+def test_unavailable_marker_cleared_on_update(cache_dir, monkeypatch):
+    """The scheduled-update download also clears the marker when it returns a usable key."""
+    monkeypatch.setattr(keycache_mod, "_UNAVAILABLE_KEYS", {})
+    issuer = Issuer()
+    cache = KeyCache()
+    ec_pem = public_pem(issuer.ec_key.public_key()).decode()
+    now = time.time()
+    with sqlite3.connect(cache.cache_location) as conn:
+        # Still valid, but past its next update time
+        conn.execute("INSERT INTO keycache VALUES(?, ?, ?, ?, ?)",
+                     [issuer.url, now + 3600, Issuer.EC_KID, json.dumps({"pub_key": ec_pem}), now - 60])
+    KeyCache._mark_unavailable(issuer.url, Issuer.EC_KID, "ML-DSA-44 is not available", 300)
+    assert cache.getkeyinfo(issuer.url, Issuer.EC_KID, insecure=True, force_refresh=True) is not None
+    assert KeyCache._recently_unavailable(issuer.url, Issuer.EC_KID) is None
 
 
 def test_missing_kid_still_missing_key(cache_dir):

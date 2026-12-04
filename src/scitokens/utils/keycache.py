@@ -3,6 +3,7 @@
 A module for effectively caching the public keys of various token issuer endpoints.
 """
 
+import hashlib
 import os
 import sqlite3
 import time
@@ -42,13 +43,24 @@ KEYCACHE_INSTANCE = None
 
 # Issuer keys this process cannot use because its cryptography lacks the
 # algorithm (AlgorithmUnavailableException), as
-# (issuer, key_id) -> (retry after, error message).  Kept in memory, not in the
-# shared SQLite cache, because another process may support the algorithm; it
-# still stops this process re-downloading the key for every token.
+# SHA-256 of (issuer, key_id) -> (retry after, error message).  Kept in memory,
+# not in the shared SQLite cache, because another process may support the
+# algorithm; it still stops this process re-downloading the key for every
+# token.  The issuer and key_id come from tokens, so only a fixed-size digest
+# of them is kept, and the message is capped: memory use is bounded by
+# MAX_UNAVAILABLE_KEYS alone.
 _UNAVAILABLE_KEYS = {}
 _UNAVAILABLE_LOCK = threading.Lock()
 #: Most entries kept in ``_UNAVAILABLE_KEYS``; the oldest go first.
 MAX_UNAVAILABLE_KEYS = 1000
+#: Longest error message kept per entry in ``_UNAVAILABLE_KEYS``.
+MAX_UNAVAILABLE_MESSAGE = 512
+
+
+def _unavailable_lookup_key(issuer, key_id):
+    """Return the fixed-size ``_UNAVAILABLE_KEYS`` key for an issuer and key id."""
+    data = json.dumps([issuer, key_id], sort_keys=True, default=str)
+    return hashlib.sha256(data.encode("utf-8")).digest()
 
 class UnableToWriteKeyCache(SciTokensException):
     """
@@ -181,12 +193,13 @@ class KeyCache(object):
     def _recently_unavailable(issuer, key_id):
         """Return the error message if this process recently found the key unusable, else None."""
         now = time.time()
+        lookup_key = _unavailable_lookup_key(issuer, key_id)
         with _UNAVAILABLE_LOCK:
-            entry = _UNAVAILABLE_KEYS.get((issuer, key_id))
+            entry = _UNAVAILABLE_KEYS.get(lookup_key)
             if entry is None:
                 return None
             if entry[0] <= now:
-                del _UNAVAILABLE_KEYS[(issuer, key_id)]
+                del _UNAVAILABLE_KEYS[lookup_key]
                 return None
         logging.getLogger("scitokens").debug(
             "Issuer key not usable in this process; retry in %d seconds", int(entry[0] - now))
@@ -203,13 +216,20 @@ class KeyCache(object):
     def _mark_unavailable(issuer, key_id, message, cache_retry_interval):
         """Remember, in this process only, that a key cannot be used here."""
         now = time.time()
+        lookup_key = _unavailable_lookup_key(issuer, key_id)
         with _UNAVAILABLE_LOCK:
             for key in [k for k, v in _UNAVAILABLE_KEYS.items() if v[0] <= now]:
                 del _UNAVAILABLE_KEYS[key]
-            _UNAVAILABLE_KEYS.pop((issuer, key_id), None)
+            _UNAVAILABLE_KEYS.pop(lookup_key, None)
             while len(_UNAVAILABLE_KEYS) >= MAX_UNAVAILABLE_KEYS:
                 del _UNAVAILABLE_KEYS[next(iter(_UNAVAILABLE_KEYS))]
-            _UNAVAILABLE_KEYS[(issuer, key_id)] = (now + cache_retry_interval, message)
+            _UNAVAILABLE_KEYS[lookup_key] = (now + cache_retry_interval, message[:MAX_UNAVAILABLE_MESSAGE])
+
+    @staticmethod
+    def _clear_unavailable(issuer, key_id):
+        """Forget that a key was unusable here, once a download has returned a usable key."""
+        with _UNAVAILABLE_LOCK:
+            _UNAVAILABLE_KEYS.pop(_unavailable_lookup_key(issuer, key_id), None)
 
     def _download_and_add_key(self, issuer, key_id, insecure, force_refresh, cache_retry_interval):
         """
@@ -254,7 +274,9 @@ class KeyCache(object):
                 except Exception as ex:
                     logger.error(ex)
             raise MissingKeyException(ex)
-        
+
+        # The key is usable here, even if the SQLite write below fails
+        self._clear_unavailable(issuer, key_id)
         # Separate download and add key to avoid keycache deadlocks
         try:
             self.addkeyinfo(issuer, key_id, public_key, cache_timer)
@@ -316,6 +338,7 @@ class KeyCache(object):
                         raise AlgorithmUnavailableException(unavailable)
                     # Get the public key, probably from a webserver
                     public_key, cache_timer = self._get_issuer_publickey(issuer, key_id, insecure)
+                    self._clear_unavailable(issuer, key_id)
 
                     # Get the sqllite connection again
                     self.addkeyinfo(issuer, key_id, public_key, cache_timer)
