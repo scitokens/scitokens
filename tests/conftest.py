@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import pytest
 
@@ -51,3 +52,13 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if "intensive" in item.keywords:
                 item.add_marker(skip_intensive)
+
+
+@pytest.fixture
+def tmp_path(tmpdir):
+    """
+    Provide ``tmp_path`` as a pathlib.Path.
+
+    pytest before 3.9 (e.g. EL8's pytest 3.4) has only ``tmpdir``.
+    """
+    return Path(str(tmpdir))
