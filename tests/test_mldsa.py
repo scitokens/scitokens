@@ -461,7 +461,7 @@ def test_alg_consistency_ignores_non_string_alg(alg):
 
 UNTRUSTED_VALUES = [
     ("newline and escape codes", "x\n2026-01-01 CRITICAL forged line\x1b[2J\r"),
-    ("bidi override", "abc‮def"),
+    ("bidi override", "abc\u202edef"),
     ("huge string", "K" * 2000000),
     ("huge list", ["A" * 100000] * 1000),
     ("deep list", json.loads("[" * 500 + "]" * 500)),
